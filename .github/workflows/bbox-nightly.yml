@@ -1,0 +1,167 @@
+# ──────────────────────────────────────────────────────────────
+#  bbox-guard  ·  Nightly regression sweep
+# ──────────────────────────────────────────────────────────────
+#  Runs every night at 06:00 UTC (03:00 BRT).
+#  Re-evaluates all runs in evaluations/ to catch regressions
+#  introduced by dependency updates or environment drift.
+# ──────────────────────────────────────────────────────────────
+
+name: "bbox-guard nightly"
+
+on:
+  schedule:
+    - cron: "0 6 * * *"    # 06:00 UTC daily
+  workflow_dispatch:        # allow manual trigger too
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  nightly-sweep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install bbox-guard
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run all tests
+        run: pytest -v --tb=short
+
+      - name: Evaluate all runs in evaluations/
+        id: sweep
+        run: |
+          mkdir -p out
+          ANY_FAILED=false
+          FAILURES=""
+
+          if [ ! -d "evaluations" ]; then
+            echo "No evaluations/ directory. Running demo only."
+
+            python -m bbox_guard.demo.generate_demo
+            python -m bbox_guard.harness.run_compare \
+              --pdf bbox_guard/demo/sample.pdf \
+              --truth bbox_guard/demo/truth_boxes.json \
+              --pred bbox_guard/demo/pred_boxes.json \
+              --out out/demo_report.json \
+              --gate || ANY_FAILED=true
+
+            bbox-guard-report-md out/demo_report.json -o out/demo_report.md
+            exit 0
+          fi
+
+          for run_dir in evaluations/*/; do
+            [ -d "$run_dir" ] || continue
+            RUN_NAME=$(basename "$run_dir")
+
+            PDF=$(find "$run_dir" -maxdepth 1 -name "*.pdf" | head -1)
+            TRUTH=$(find "$run_dir" -maxdepth 1 \( -name "truth*" -o -name "ground_truth*" -o -name "gt*" \) | head -1)
+
+            [ -z "$PDF" ] || [ -z "$TRUTH" ] && continue
+
+            PREDS=""
+            for f in "$run_dir"*; do
+              [ -f "$f" ] || continue
+              base=$(basename "$f")
+              case "$base" in
+                *.pdf|truth*|ground_truth*|gt*|*.yml|*.yaml|*.prov.*) continue ;;
+                *) PREDS="$PREDS $f" ;;
+              esac
+            done
+            [ -z "$PREDS" ] && continue
+
+            CONFIG_ARG=""
+            RUN_CONFIG=$(find "$run_dir" -maxdepth 1 \( -name "*.yml" -o -name "*.yaml" \) | head -1)
+            [ -n "$RUN_CONFIG" ] && CONFIG_ARG="--config $RUN_CONFIG"
+            [ -z "$CONFIG_ARG" ] && [ -f "bbox_guard.yml" ] && CONFIG_ARG="--config bbox_guard.yml"
+
+            mkdir -p "out/$RUN_NAME"
+
+            python -m bbox_guard.harness.run_compare \
+              --pdf "$PDF" --truth "$TRUTH" --pred $PREDS \
+              --out "out/$RUN_NAME/report.json" \
+              $CONFIG_ARG --gate || {
+                ANY_FAILED=true
+                FAILURES="$FAILURES\n- **$RUN_NAME**"
+              }
+
+            bbox-guard-report-md "out/$RUN_NAME/report.json" -o "out/$RUN_NAME/report.md" || true
+          done
+
+          if [ "$ANY_FAILED" = "true" ]; then
+            echo "gate_failed=true" >> "$GITHUB_OUTPUT"
+            echo -e "failures=$FAILURES" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Print summary
+        if: always()
+        run: |
+          echo "## 🌙 bbox-guard Nightly Sweep" >> "$GITHUB_STEP_SUMMARY"
+          for md in out/*/report.md out/demo_report.md; do
+            [ -f "$md" ] || continue
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            cat "$md" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bbox-guard-nightly-${{ github.run_number }}
+          path: out/
+          retention-days: 30
+
+      - name: Open issue on failure
+        if: steps.sweep.outputs.gate_failed == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = `🚨 bbox-guard nightly regression — ${new Date().toISOString().split('T')[0]}`;
+            const body = [
+              '## Nightly sweep detected threshold violations',
+              '',
+              'The following evaluation runs breached their configured thresholds:',
+              '',
+              '${{ steps.sweep.outputs.failures }}',
+              '',
+              `[View workflow run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`,
+              '',
+              'Download the report artifacts for details.',
+            ].join('\n');
+
+            // Check if there's already an open nightly issue
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'bbox-guard-nightly',
+              per_page: 1,
+            });
+
+            if (issues.length > 0) {
+              // Update existing issue
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issues[0].number,
+                body,
+              });
+            } else {
+              // Create new issue
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['bbox-guard-nightly', 'regression'],
+              });
+            }

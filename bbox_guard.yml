@@ -1,0 +1,20 @@
+# bbox-guard configuration
+# ========================
+# Place this file at project root as bbox_guard.yml or pass via --config.
+
+# Threshold gates for CI.  run_compare exits 1 if any are breached.
+thresholds:
+  iou_median_min: 0.90        # Median IoU must be >= this
+  iou_p10_min: 0.70           # 10th percentile IoU must be >= this
+  center_shift_max_max: 5.0   # Worst-case center shift in pt
+  center_shift_median_max: 2.0
+  text_sim_mean_min: 0.80     # Mean normalised Levenshtein similarity
+  f1_at_50_min: 0.80          # F1 @ IoU 0.50
+  f1_at_75_min: 0.60          # F1 @ IoU 0.75
+
+# Hash algorithm for page-level drift detection
+hash_mode: ahash              # ahash | dhash | phash | text
+
+# Loader format override (null = auto-detect)
+truth_format: null
+pred_format: null

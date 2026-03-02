@@ -1,0 +1,122 @@
+{
+  "meta": {
+    "pagesize": [
+      612.0,
+      792.0
+    ],
+    "origin": "bottom-left",
+    "units": "pt"
+  },
+  "boxes": {
+    "p1_title": {
+      "page": 0,
+      "bbox": [
+        72,
+        716,
+        452,
+        736
+      ],
+      "text": "Demo RCT: Cerebellar Stroke Rehab"
+    },
+    "p1_pico": {
+      "page": 0,
+      "bbox": [
+        72,
+        687,
+        582,
+        702
+      ],
+      "text": "P: adults with cerebellar infarct  I: VR rehab  C: standard PT  O: mRS at 90d"
+    },
+    "p1_outcome": {
+      "page": 0,
+      "bbox": [
+        72,
+        657,
+        502,
+        672
+      ],
+      "text": "Outcome: mRS improved by 1.2 points (95% CI 0.7 to 1.7)."
+    },
+    "p1_methods": {
+      "page": 0,
+      "bbox": [
+        72,
+        627,
+        452,
+        640
+      ],
+      "text": "Methods: Single-centre parallel RCT (n=50). Randomised 1:1."
+    },
+    "p1_conclusion": {
+      "page": 0,
+      "bbox": [
+        72,
+        607,
+        492,
+        620
+      ],
+      "text": "Conclusion: VR rehab is superior to standard PT for cerebellar stroke."
+    },
+    "p2_table_header": {
+      "page": 1,
+      "bbox": [
+        72,
+        726,
+        392,
+        744
+      ],
+      "text": "Table 1. Baseline characteristics"
+    },
+    "p2_row_1": {
+      "page": 1,
+      "bbox": [
+        90,
+        697,
+        350,
+        711
+      ],
+      "text": "Age, mean (SD)   64.2 (9.1)"
+    },
+    "p2_row_2": {
+      "page": 1,
+      "bbox": [
+        90,
+        679,
+        350,
+        693
+      ],
+      "text": "Male, n (%)      28 (56%)"
+    },
+    "p2_row_3": {
+      "page": 1,
+      "bbox": [
+        90,
+        661,
+        350,
+        675
+      ],
+      "text": "NIHSS, median     4 [2\u20137]"
+    },
+    "p2_row_4": {
+      "page": 1,
+      "bbox": [
+        90,
+        643,
+        350,
+        657
+      ],
+      "text": "Diabetes, n (%)   12 (24%)"
+    },
+    "p2_row_5": {
+      "page": 1,
+      "bbox": [
+        90,
+        625,
+        350,
+        639
+      ],
+      "text": "Hypertension      31 (62%)"
+    }
+  }
+}

@@ -1,0 +1,150 @@
+name: bbox-guard-ci
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Generate demo artifacts
+        run: python -m bbox_guard.demo.generate_demo
+
+      - name: Run tests with coverage
+        run: pytest -v --tb=short --cov=bbox_guard --cov-report=xml --cov-report=term-missing
+
+      - name: Run harness comparison (should PASS)
+        run: |
+          python -m bbox_guard.harness.run_compare \
+            --pdf bbox_guard/demo/sample.pdf \
+            --truth bbox_guard/demo/truth_boxes.json \
+            --pred bbox_guard/demo/pred_boxes.json \
+            --out out/report.json \
+            --gate
+
+      - name: Generate Markdown report
+        run: |
+          bbox-guard-report-md out/report.json -o out/report.md
+          cat out/report.md
+
+      - name: Generate HTML report
+        run: |
+          bbox-guard-report-html out/report.json -o out/report.html --pdf bbox_guard/demo/sample.pdf
+
+      - name: Emit provenance sidecar
+        run: |
+          bbox-guard-provenance bbox_guard/demo/pred_boxes.json \
+            -o out/pred_boxes.prov.json \
+            --name demo-run --engine synthetic \
+            --inputs bbox_guard/demo/sample.pdf
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bbox-guard-reports-py${{ matrix.python-version }}
+          path: |
+            out/report.json
+            out/report.md
+            out/report.html
+            out/pred_boxes.prov.json
+
+  drift-detection:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Generate demo
+        run: python -m bbox_guard.demo.generate_demo
+
+      - name: Introduce drift (dx=8)
+        run: |
+          python -c "
+          from bbox_guard.demo.generate_demo import make_pred_from_truth
+          make_pred_from_truth(
+              'bbox_guard/demo/truth_boxes.json',
+              'bbox_guard/demo/pred_drifted.json',
+              dx=8, dy=0
+          )"
+
+      - name: Run comparison (should FAIL gate)
+        id: drift_test
+        continue-on-error: true
+        run: |
+          python -m bbox_guard.harness.run_compare \
+            --pdf bbox_guard/demo/sample.pdf \
+            --truth bbox_guard/demo/truth_boxes.json \
+            --pred bbox_guard/demo/pred_drifted.json \
+            --out out/drift_report.json \
+            --gate
+
+      - name: Verify drift was caught
+        run: |
+          if [ "${{ steps.drift_test.outcome }}" = "failure" ]; then
+            echo "✅ Drift correctly detected and gate failed."
+          else
+            echo "❌ Drift was NOT detected — gate should have failed!"
+            exit 1
+          fi
+
+      - name: Generate drift report
+        if: always()
+        run: |
+          bbox-guard-report-md out/drift_report.json -o out/drift_report.md
+          cat out/drift_report.md
+
+      - name: Upload drift artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bbox-guard-drift-report
+          path: out/drift_report.*
+
+  badge:
+    runs-on: ubuntu-latest
+    needs: [test, drift-detection]
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create badge JSON
+        run: |
+          mkdir -p .badges
+          echo '{"schemaVersion":1,"label":"bbox-guard","message":"passing","color":"brightgreen"}' > .badges/bbox-guard.json
+
+      - name: Upload badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: badge
+          path: .badges/bbox-guard.json

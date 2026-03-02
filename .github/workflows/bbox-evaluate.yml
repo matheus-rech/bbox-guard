@@ -1,0 +1,334 @@
+# ──────────────────────────────────────────────────────────────
+#  bbox-guard  ·  Evaluate extraction output on demand
+# ──────────────────────────────────────────────────────────────
+#  Trigger: manual dispatch, new files in evaluations/, or PR
+#
+#  Usage (manual):
+#    Go to Actions → "bbox-guard evaluate" → Run workflow
+#    Fill in: PDF path, truth path, prediction path(s), engine name
+#
+#  Usage (automatic):
+#    Drop files into evaluations/<run-name>/ with:
+#      - source.pdf
+#      - truth.json
+#      - pred.json  (or pred_grobid.xml, pred_nougat.json, etc.)
+#    Push — the workflow picks them up automatically.
+# ──────────────────────────────────────────────────────────────
+
+name: "bbox-guard evaluate"
+
+on:
+  # ── Manual trigger with inputs ──
+  workflow_dispatch:
+    inputs:
+      pdf:
+        description: "Path to source PDF (relative to repo root)"
+        required: true
+        default: "bbox_guard/demo/sample.pdf"
+      truth:
+        description: "Path to ground-truth boxes file"
+        required: true
+        default: "bbox_guard/demo/truth_boxes.json"
+      pred:
+        description: "Path(s) to prediction file(s), space-separated"
+        required: true
+        default: "bbox_guard/demo/pred_boxes.json"
+      engine:
+        description: "Engine name (for provenance)"
+        required: false
+        default: "unknown"
+      config:
+        description: "Path to threshold config YAML (optional)"
+        required: false
+        default: ""
+      hash_mode:
+        description: "Page hash algorithm"
+        required: false
+        default: "ahash"
+        type: choice
+        options:
+          - ahash
+          - dhash
+          - phash
+          - text
+
+  # ── Auto-trigger on new evaluation files ──
+  push:
+    paths:
+      - "evaluations/**"
+
+  # ── PR trigger for evaluation changes ──
+  pull_request:
+    paths:
+      - "evaluations/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+
+  # ════════════════════════════════════════════════════════════
+  #  Job 1: Manual / dispatch evaluation
+  # ════════════════════════════════════════════════════════════
+  evaluate-manual:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install bbox-guard
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run comparison
+        id: compare
+        run: |
+          ARGS="--pdf ${{ github.event.inputs.pdf }}"
+          ARGS="$ARGS --truth ${{ github.event.inputs.truth }}"
+          ARGS="$ARGS --pred ${{ github.event.inputs.pred }}"
+          ARGS="$ARGS --out out/report.json"
+          ARGS="$ARGS --hash-mode ${{ github.event.inputs.hash_mode }}"
+
+          CONFIG="${{ github.event.inputs.config }}"
+          if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
+            ARGS="$ARGS --config $CONFIG"
+          fi
+
+          ARGS="$ARGS --gate"
+
+          echo "Running: bbox-guard-compare $ARGS"
+          python -m bbox_guard.harness.run_compare $ARGS || echo "gate_failed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Generate reports
+        if: always()
+        run: |
+          bbox-guard-report-md out/report.json -o out/report.md
+          bbox-guard-report-html out/report.json -o out/report.html \
+            --pdf ${{ github.event.inputs.pdf }}
+
+      - name: Emit provenance
+        if: always()
+        run: |
+          for pred_file in ${{ github.event.inputs.pred }}; do
+            base=$(basename "$pred_file" | sed 's/\.[^.]*$//')
+            bbox-guard-provenance "$pred_file" \
+              -o "out/${base}.prov.json" \
+              --name "evaluate-${{ github.run_id }}" \
+              --engine "${{ github.event.inputs.engine }}" \
+              --inputs ${{ github.event.inputs.pdf }}
+          done
+
+      - name: Print summary
+        if: always()
+        run: |
+          echo "## bbox-guard Report" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bbox-guard-eval-${{ github.run_number }}
+          path: out/
+          retention-days: 90
+
+      - name: Fail if gate breached
+        if: steps.compare.outputs.gate_failed == 'true'
+        run: |
+          echo "❌ Threshold gate failed. See report for details."
+          exit 1
+
+  # ════════════════════════════════════════════════════════════
+  #  Job 2: Auto-evaluate all runs in evaluations/
+  # ════════════════════════════════════════════════════════════
+  evaluate-auto:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install bbox-guard
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Discover and evaluate runs
+        id: evaluate
+        run: |
+          mkdir -p out
+          ANY_FAILED=false
+          SUMMARY=""
+
+          # Find all evaluation directories
+          if [ ! -d "evaluations" ]; then
+            echo "No evaluations/ directory found. Nothing to do."
+            exit 0
+          fi
+
+          for run_dir in evaluations/*/; do
+            [ -d "$run_dir" ] || continue
+            RUN_NAME=$(basename "$run_dir")
+            echo "══════════════════════════════════════"
+            echo "  Evaluating: $RUN_NAME"
+            echo "══════════════════════════════════════"
+
+            # Find PDF
+            PDF=$(find "$run_dir" -maxdepth 1 -name "*.pdf" | head -1)
+            if [ -z "$PDF" ]; then
+              echo "⚠️  No PDF found in $run_dir — skipping"
+              continue
+            fi
+
+            # Find truth
+            TRUTH=$(find "$run_dir" -maxdepth 1 \( -name "truth*" -o -name "ground_truth*" -o -name "gt*" \) | head -1)
+            if [ -z "$TRUTH" ]; then
+              echo "⚠️  No truth file found in $run_dir — skipping"
+              continue
+            fi
+
+            # Find predictions (everything that's not PDF, truth, config, or provenance)
+            PREDS=""
+            for f in "$run_dir"*; do
+              [ -f "$f" ] || continue
+              base=$(basename "$f")
+              case "$base" in
+                *.pdf|truth*|ground_truth*|gt*|*.yml|*.yaml|*.prov.*) continue ;;
+                *) PREDS="$PREDS $f" ;;
+              esac
+            done
+
+            if [ -z "$PREDS" ]; then
+              echo "⚠️  No prediction files found in $run_dir — skipping"
+              continue
+            fi
+
+            # Check for run-specific config
+            CONFIG_ARG=""
+            RUN_CONFIG=$(find "$run_dir" -maxdepth 1 \( -name "*.yml" -o -name "*.yaml" \) | head -1)
+            if [ -n "$RUN_CONFIG" ]; then
+              CONFIG_ARG="--config $RUN_CONFIG"
+            elif [ -f "bbox_guard.yml" ]; then
+              CONFIG_ARG="--config bbox_guard.yml"
+            fi
+
+            # Run comparison
+            OUT_DIR="out/$RUN_NAME"
+            mkdir -p "$OUT_DIR"
+
+            echo "PDF:   $PDF"
+            echo "Truth: $TRUTH"
+            echo "Preds: $PREDS"
+
+            python -m bbox_guard.harness.run_compare \
+              --pdf "$PDF" \
+              --truth "$TRUTH" \
+              --pred $PREDS \
+              --out "$OUT_DIR/report.json" \
+              $CONFIG_ARG \
+              --gate || ANY_FAILED=true
+
+            # Generate reports
+            bbox-guard-report-md "$OUT_DIR/report.json" -o "$OUT_DIR/report.md" || true
+            bbox-guard-report-html "$OUT_DIR/report.json" -o "$OUT_DIR/report.html" --pdf "$PDF" || true
+
+            # Provenance
+            for pred_file in $PREDS; do
+              pbase=$(basename "$pred_file" | sed 's/\.[^.]*$//')
+              bbox-guard-provenance "$pred_file" \
+                -o "$OUT_DIR/${pbase}.prov.json" \
+                --name "$RUN_NAME" \
+                --engine "$pbase" \
+                --inputs "$PDF" || true
+            done
+
+            # Collect summary
+            SUMMARY="$SUMMARY\n### $RUN_NAME\n\n$(cat "$OUT_DIR/report.md")\n\n---\n"
+            echo ""
+          done
+
+          # Write job summary
+          echo "## bbox-guard Evaluation Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo -e "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$ANY_FAILED" = "true" ]; then
+            echo "gate_failed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Comment on PR
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const glob = require('glob');
+
+            // Collect all report.md files
+            let body = '## 🔍 bbox-guard Evaluation Results\n\n';
+            const reportFiles = fs.readdirSync('out', { recursive: true })
+              .filter(f => f.endsWith('report.md'));
+
+            if (reportFiles.length === 0) {
+              body += '_No evaluation results found._\n';
+            } else {
+              for (const f of reportFiles) {
+                const content = fs.readFileSync(`out/${f}`, 'utf8');
+                const runName = f.split('/')[0] || 'default';
+                body += `<details><summary><b>${runName}</b></summary>\n\n${content}\n\n</details>\n\n`;
+              }
+            }
+
+            body += `\n\n_Run #${context.runNumber} · [View full artifacts](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})_`;
+
+            // Find existing comment to update
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c =>
+              c.user.type === 'Bot' && c.body.includes('bbox-guard Evaluation Results')
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Upload all artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bbox-guard-evaluations-${{ github.run_number }}
+          path: out/
+          retention-days: 90
+
+      - name: Fail if any gate breached
+        if: steps.evaluate.outputs.gate_failed == 'true'
+        run: |
+          echo "❌ One or more evaluation runs breached thresholds."
+          exit 1

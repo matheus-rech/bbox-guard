@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bbox-guard"
+version = "0.2.0"
+description = "BBox drift / page-misalignment regression harness for PDF extraction pipelines (GROBID, Nougat, Marker, and custom engines)"
+requires-python = ">=3.10"
+readme = "README.md"
+license = {text = "MIT"}
+dependencies = [
+  "numpy>=1.23",
+  "pillow>=10.0",
+  "pymupdf>=1.23.0",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-cov>=4.0",
+  "reportlab>=4.0",
+]
+all = [
+  "reportlab>=4.0",
+]
+
+[project.scripts]
+bbox-guard-compare = "bbox_guard.harness.run_compare:main"
+bbox-guard-report-md = "bbox_guard.cli:cli_report_md"
+bbox-guard-report-html = "bbox_guard.cli:cli_report_html"
+bbox-guard-provenance = "bbox_guard.cli:cli_provenance"
+bbox-guard-demo = "bbox_guard.demo.generate_demo:cli_main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["bbox_guard*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v --tb=short"
